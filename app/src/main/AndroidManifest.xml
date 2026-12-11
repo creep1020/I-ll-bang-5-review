@@ -7,8 +7,8 @@
     <application
         android:allowBackup="true"
         android:label="일빵빵 5권 전체복습"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:icon="@drawable/book5_placeholder"
+        android:roundIcon="@drawable/book5_placeholder"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
