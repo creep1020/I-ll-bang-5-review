@@ -34,6 +34,14 @@ jobs:
           test -n "$BOOK5_DATA" || { echo "Missing BOOK5_DATA secret"; exit 1; }
           printf '%s' "$BOOK5_DATA" | base64 -d | gzip -dc > app/src/main/assets/book5-data.js
           test -s app/src/main/assets/book5-data.js
+      - name: Apply original cover icon
+        run: |
+          test -s book5-icon.png
+          mkdir -p app/src/main/res/drawable-nodpi
+          cp book5-icon.png app/src/main/res/drawable-nodpi/book5_cover.png
+          cp book5-icon.png app/src/main/assets/icon-192.png
+          cp book5-icon.png app/src/main/assets/icon-512.png
+          sed -i 's/@drawable\/book5_placeholder/@drawable\/book5_cover/g' app/src/main/AndroidManifest.xml
       - name: Build signed APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
