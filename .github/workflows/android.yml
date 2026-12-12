@@ -50,5 +50,7 @@ jobs:
         run: gradle --no-daemon assembleRelease
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
+          overwrite: true
           name: book5-release
           path: app/build/outputs/apk/release/*.apk
