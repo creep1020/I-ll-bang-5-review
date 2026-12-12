@@ -32,7 +32,8 @@ jobs:
           mkdir -p app/src/main/assets
           cp index.html manifest.webmanifest app/src/main/assets/
           test -n "$BOOK5_DATA" || { echo "Missing BOOK5_DATA secret"; exit 1; }
-          printf '%s' "$BOOK5_DATA" > app/src/main/assets/book5-data.js
+          printf '%s' "$BOOK5_DATA" | base64 -d | gzip -dc > app/src/main/assets/book5-data.js
+          test -s app/src/main/assets/book5-data.js
       - name: Build signed APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
