@@ -51,13 +51,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle --no-daemon assembleRelease
-      - uses: actions/upload-artifact@v4
-        with:
-          retention-days: 1
-          overwrite: true
-          name: book5-release
-          path: app/build/outputs/apk/release/*.apk
-
       - name: Publish APK to permanent Release
         env:
           GH_TOKEN: ${{ github.token }}
