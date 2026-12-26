@@ -199,25 +199,49 @@ function writeMap(name,obj){localStorage.setItem(name,JSON.stringify(obj))}
 const REVIEW_SCHEDULE_KEY='ilbbang5review600ReviewSchedule';
 const DAILY_REVIEW_KEY='ilbbang5review600DailyReview';
 const REVIEW_RESET_KEY='ilbbang5review600ReviewResetAt';
-const REVIEW_INTERVALS=[1,3,7,14,30];
+const WHOLE_REVIEW_LIMIT=10,WHOLE_REVIEW_ATTEMPT_LIMIT=2;
 function addDaysISO(dateString,days){const d=new Date((dateString||iso(today))+'T12:00:00');d.setDate(d.getDate()+days);return iso(d);}
 function reviewSchedule(){return readMap(REVIEW_SCHEDULE_KEY)}
 function dailyReviewData(){return readMap(DAILY_REVIEW_KEY)}
-function todayDailyReview(){const all=dailyReviewData();return all[iso(today)]||{added:[],passed:[]};}
-function todayDailyReviewItems(){const state=todayDailyReview(),all=DATA.flatMap(d=>d.items),marked=readMap('ilbbang5review600Review');return (state.added||[]).filter(no=>marked[no]&&!(state.passed||[]).includes(no)).map(no=>all.find(x=>x.no===Number(no))).filter(Boolean);}
-function saveTodayDailyReview(state){const all=dailyReviewData();all[iso(today)]={added:[...new Set((state.added||[]).map(Number))],passed:[...new Set((state.passed||[]).map(Number))]};writeMap(DAILY_REVIEW_KEY,all);}
-function dueReviewItems(){
- const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule(),todayKey=iso(today);
- return DATA.flatMap(d=>d.items).filter(item=>marked[item.no]).filter(item=>{
-  if(!schedule[item.no])return true;
-  return (schedule[item.no].dueDate||todayKey)<=todayKey;
- }).sort((a,b)=>((schedule[a.no]?.dueDate||todayKey).localeCompare(schedule[b.no]?.dueDate||todayKey))||a.no-b.no);
+function reviewNumbers(v){return [...new Set((Array.isArray(v)?v:[]).map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=600))];}
+function normalizeWholeDaily(s={}){
+ return {...s,added:reviewNumbers(s.added),passed:reviewNumbers(s.passed),selected:reviewNumbers(s.selected),completed:reviewNumbers([...reviewNumbers(s.completed),...reviewNumbers(s.passed)]),trials:s.trials&&typeof s.trials==='object'&&!Array.isArray(s.trials)?s.trials:{}};
 }
+function todayDailyReview(){return normalizeWholeDaily(dailyReviewData()[iso(today)]||{});}
+function saveTodayDailyReview(state){const all=dailyReviewData(),date=iso(today),next=normalizeWholeDaily(state);if(JSON.stringify(all[date])!==JSON.stringify(next)){all[date]=next;writeMap(DAILY_REVIEW_KEY,all);}}
+function wholeReviewOrder(no,date){let hash=2166136261;for(const ch of date+'|'+no)hash=Math.imul(hash^ch.charCodeAt(0),16777619);return hash>>>0;}
+function wholeLesson(no){return Math.floor((Number(no)-1)/20);}
+function dueReviewItems(){
+ const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule(),date=iso(today),state=todayDailyReview();
+ const all=DATA.flatMap(d=>d.items),eligible=all.filter(item=>marked[item.no]&&!schedule[item.no]?.removed&&(schedule[item.no]?.dueDate||date)<=date);
+ const ids=new Set(eligible.map(x=>x.no)),done=new Set(state.completed),selected=reviewNumbers(state.selected),reserved=new Set([...selected,...done]),counts={};
+ for(const no of reserved){const l=wholeLesson(no);counts[l]=(counts[l]||0)+1;}
+ const candidates=eligible.filter(item=>!reserved.has(item.no));
+ while(reserved.size<WHOLE_REVIEW_LIMIT&&candidates.length){
+  candidates.sort((a,b)=>(counts[wholeLesson(a.no)]||0)-(counts[wholeLesson(b.no)]||0)||String(schedule[a.no]?.dueDate||date).localeCompare(String(schedule[b.no]?.dueDate||date))||wholeReviewOrder(a.no,date)-wholeReviewOrder(b.no,date)||a.no-b.no);
+  const no=candidates.shift().no,l=wholeLesson(no);selected.push(no);reserved.add(no);counts[l]=(counts[l]||0)+1;
+ }
+ if(JSON.stringify(state.selected)!==JSON.stringify(selected)){state.selected=selected;saveTodayDailyReview(state);}
+ const byNo=new Map(all.map(item=>[item.no,item]));
+ return selected.filter(no=>ids.has(no)&&!done.has(no)).slice(0,Math.max(0,WHOLE_REVIEW_LIMIT-done.size)).map(no=>byNo.get(no)).filter(Boolean);
+}
+function todayDailyReviewItems(){return [];}
+function reviewEntryTime(entry){return String(entry?.updatedAt||entry?.addedAtTime||entry?.addedAt||'');}
 function ensureReviewSchedules(){
- const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule();let changed=false;
- Object.keys(marked).forEach(no=>{if(marked[no]&&!schedule[no]){schedule[no]={stage:0,dueDate:addDaysISO(iso(today),1),addedAt:iso(today),attempts:0};changed=true;}});
- Object.keys(schedule).forEach(no=>{if(!marked[no]){delete schedule[no];changed=true;}});
+ const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule();let changed=false,markedChanged=false;
+ for(const no of Object.keys(marked)){
+  if(!marked[no])continue;
+  if(schedule[no]?.removed){delete marked[no];markedChanged=true;continue;}
+  if(!schedule[no]){schedule[no]={stage:0,dueDate:addDaysISO(iso(today),1),addedAt:iso(today),attempts:0};changed=true;}
+ }
+ if(markedChanged)writeMap('ilbbang5review600Review',marked);
  if(changed)writeMap(REVIEW_SCHEDULE_KEY,schedule);
+}
+function removeWholeFocusedReview(no,reason='passed'){
+ const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule();
+ if(!marked[no])return false;
+ schedule[no]={...(schedule[no]||{}),removed:true,removedReason:reason,updatedAt:new Date().toISOString()};
+ delete marked[no];writeMap(REVIEW_SCHEDULE_KEY,schedule);writeMap('ilbbang5review600Review',marked);return true;
 }
 let reviewCurrentNo=null,reviewPassedInSession=0,reviewSessionTotal=0,reviewRecognition=null,reviewListening=false,reviewMode='scheduled',reviewFallbackNo=null,reviewFallbackMode=null;
 const reviewAttemptCounts=Object.create(null);
@@ -524,14 +548,19 @@ function speakingPasses(){return readMap(SPEAKING_PASS_KEY)}
 function speakingKey(no){return key(iso(today),currentDay())+'|'+no}
 function speakingAttempts(){return readMap(SPEAKING_ATTEMPT_KEY)}
 function autoAddFailedSpeakingToReview(no){
- const marked=readMap('ilbbang5review600Review');marked[no]=true;writeMap('ilbbang5review600Review',marked);
- const schedule=reviewSchedule();
- if(!schedule[no])schedule[no]={stage:0,dueDate:addDaysISO(iso(today),1),addedAt:iso(today),addedAtTime:new Date().toISOString(),attempts:0};
- writeMap(REVIEW_SCHEDULE_KEY,schedule);
- const all=dailyReviewData(),state=all[iso(today)]||{added:[],passed:[]};
- state.added=[...new Set([...(state.added||[]).map(Number),Number(no)])];
- state.passed=(state.passed||[]).filter(x=>Number(x)!==Number(no));
- all[iso(today)]=state;writeMap(DAILY_REVIEW_KEY,all);
+ const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule();
+ if(marked[no]&&!schedule[no]?.removed)return;
+ const now=new Date().toISOString();
+ schedule[no]={stage:0,dueDate:addDaysISO(iso(today),1),addedAt:iso(today),addedAtTime:now,updatedAt:now,attempts:0,removed:false};
+ marked[no]=true;writeMap(REVIEW_SCHEDULE_KEY,schedule);writeMap('ilbbang5review600Review',marked);
+}
+function wholeStudyComplete(no,saved=speakingPasses(),attempts=speakingAttempts()){
+ const k=speakingKey(no),v=saved[k];return !!(v?.passed||v?.deferred||Number(attempts[k]||0)>=3);
+}
+function latestWholeScore(saved,no){
+ return Object.entries(saved).filter(([id,v])=>id.endsWith('|'+no)&&v&&Number.isFinite(v.percent)&&
+  (typeof v.matched==='boolean'||(v.passed===true&&typeof v.transcript==='string'&&v.transcript.trim()&&!/복습 정답 확인/.test(v.transcript))))
+ .map(([,v])=>v).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')))[0];
 }
 function normalizeWords(value){return String(value||'').toLowerCase().replace(/[^a-z0-9']/g,' ').replace(/\s+/g,' ').trim().split(' ').filter(Boolean)}
 function speakingMatch(expected,spoken){
@@ -558,16 +587,24 @@ async function finishSpeakingAttempt(){
  if(no===null||!item)return;
  finalizingRecording=true;
  const percent=speakingMatch(item.en,spoken);
- const passes=!!spoken&&percent>=50;
+ const mime=activeRecorder?.mimeType||activeChunks[0]?.type||'audio/webm',blob=new Blob(activeChunks,{type:mime});
+ const valid=!!String(spoken||'').trim()&&!activeRecognitionError&&blob.size>0,passes=valid&&percent>=50;
  const saved=speakingPasses(),k=speakingKey(no),attemptMap=speakingAttempts();
- saved[k]={passed:true,matched:passes,percent,transcript:spoken,at:new Date().toISOString()};
- delete attemptMap[k];
- if(!passes)autoAddFailedSpeakingToReview(no);
- writeMap(SPEAKING_PASS_KEY,saved);writeMap(SPEAKING_ATTEMPT_KEY,attemptMap);
- const transcript=spoken?`<br><b>인식 결과:</b> “${escapeHtml(spoken)}”`:'<br>인식된 음성이 없어요.';
- let result=`<b>✅ 녹음 완료 · 일치율 ${percent}%</b>${transcript}<br>다음 문장으로 넘어갈 수 있어요.${passes?'':'<br>📚 복습 목록에 자동 추가했어요.'}`;
- const mime=activeRecorder?.mimeType||activeChunks[0]?.type||'audio/webm';
- const blob=new Blob(activeChunks,{type:mime});
+ let attemptCount=Number(attemptMap[k]||0);
+ if(valid){
+  const prior=latestWholeScore(saved,no);
+  const streak=passes?0:Math.min(3,Math.max(attemptCount,prior?.matched===false?Number(prior.failStreak||1):0)+1);
+  saved[k]={passed:passes||!!saved[k]?.passed,matched:passes,percent,transcript:spoken,at:new Date().toISOString(),failStreak:streak,deferred:!passes&&streak>=3};
+  if(passes){delete attemptMap[k];attemptCount=0;removeWholeFocusedReview(no);}
+  else{attemptCount=streak;attemptMap[k]=streak;if(streak>=3)autoAddFailedSpeakingToReview(no);}
+  writeMap(SPEAKING_PASS_KEY,saved);writeMap(SPEAKING_ATTEMPT_KEY,attemptMap);
+ }
+ const transcript=spoken?'<br><b>인식 결과:</b> “'+escapeHtml(spoken)+'”':'<br>인식된 음성이 없어요.';
+ let result=!valid?'<b>⚠️ 녹음 또는 음성인식 오류 · 실패 횟수에 포함하지 않았어요.</b>'+transcript
+  :passes?'<b>✅ 통과 · 일치율 '+percent+'%</b>'+transcript
+  :attemptCount>=3?'<b>📚 3회 실패 · 일치율 '+percent+'%</b>'+transcript+'<br>추가 복습에 등록했어요. 다음날부터 하루 10개씩 복습해요.'
+  :'<b>🔁 다시 녹음해 주세요 · 일치율 '+percent+'% ('+attemptCount+'/3회)</b>'+transcript;
+
  recordingResults[no]=recordingResults[no]||{};
  if(recordingResults[no].audioUrl)URL.revokeObjectURL(recordingResults[no].audioUrl);
  if(blob.size){
@@ -582,7 +619,7 @@ async function finishSpeakingAttempt(){
  updateRecordResult(no,recordingResults[no].html);
  if(activeStream){activeStream.getTracks().forEach(t=>t.stop());activeStream=null;}
  activeRecorder=null;activeRecognition=null;activeNo=null;activeSentence=null;
- activeRecognitionError='';finalizingRecording=false;
+ activeRecognitionError='';finalizingRecording=false;window.wholeVoicePhase=null;
  render();
  if(blob.size){
   try{
@@ -726,13 +763,14 @@ window.onIlbbangNativeVoiceResult=async function(result){
   }
   const expected=normalizeSpokenSentence(item.en),actual=normalizeSpokenSentence(transcript);
   const percent=speakingMatch(item.en,transcript);
-  if(actual&&percent>=50)handleReviewSuccess(item,pending.reviewMode,percent);
-  else handleReviewFailure(item,pending.reviewMode,`아직 일치율이 부족해요 (${percent}%). 인식된 문장: “${transcript}”`);
+  if(actual&&percent>=50)completeReviewItem(item,pending.reviewMode,false,percent,transcript);
+  else handleReviewFailure(item,pending.reviewMode,`아직 일치율이 부족해요 (${percent}%). 인식된 문장: “${transcript}”`,actual?percent:null);
  }
 };
 
 async function startRecording(no){
  const attemptKey=speakingKey(no),attemptCount=Number(speakingAttempts()[attemptKey]||0);
+ if(attemptCount>=3&&!speakingPasses()[attemptKey]?.passed){alert('이 문장은 3회 도전을 마쳤어요. 다음 복습일에 다시 연습해 주세요.');return;}
 
  if(window.IlbbangAndroid&&typeof window.IlbbangAndroid.startRecording==='function'){
   if(activeNo!==null||nativeVoicePending){alert('이전 문장의 음성 확인이 끝나지 않았어요. 잠시만 기다려 주세요.');return;}
@@ -838,12 +876,12 @@ function render(){
  const day=currentDay(),data=DATA[day-1],records=readRecords(),done=dayCompleted(day,records);
  const checked=readMap('ilbbang5review600Checked'),review=readMap('ilbbang5review600Review'),speaking=speakingPasses();
  const allSentencesDone=data.items.every(x=>!!checked[x.no]);
- const allSpeakingPassed=data.items.every(x=>!!speaking[speakingKey(x.no)]?.passed);
- const dailyPending=allSentencesDone?todayDailyReviewItems():[];
+ const allSpeakingPassed=data.items.every(x=>wholeStudyComplete(x.no,speaking));
+ const dailyPending=[];
  const reviewModeNow=due.length?'scheduled':dailyPending.length?'daily':null;
  const reviewItems=due.length?due:dailyPending;
  const reviewLocked=!!reviewModeNow;
- $('dayBadge').textContent=`DAY ${day} / 20 · 복습 v1`;
+ $('dayBadge').textContent=`DAY ${day} / 20 · 복습 개선`;
  $('dateLabel').textContent=today.toLocaleDateString('ko-KR',{year:'numeric',month:'long',day:'numeric'});
  for(const o of $('daySelect').options)o.textContent='DAY '+o.value+(dayCompleted(Number(o.value),records)?' ✓':'');
  $('daySelect').value=String(day);
@@ -863,8 +901,8 @@ function render(){
   const pass=speaking[speakingKey(x.no)];
   const attemptCount=Number(speakingAttempts()[speakingKey(x.no)]||0);
   const rec=recordingResults[x.no];
-  const initial=pass?.passed?`<b>✅ 녹음 완료 · 일치율 ${pass.percent}%</b><br>인식 결과: “${escapeHtml(pass.transcript||'')}”`:'';
-  const exhausted=false;
+  const initial=pass?.matched===false?`<b>${pass.deferred?'📚 추가 복습 등록':'🔁 다시 녹음'} · 일치율 ${pass.percent}%</b><br>인식 결과: “${escapeHtml(pass.transcript||'')}”`:pass?.passed?`<b>✅ 통과 · 일치율 ${pass.percent}%</b><br>인식 결과: “${escapeHtml(pass.transcript||'')}”`:'';
+  const exhausted=attemptCount>=3&&!pass?.passed;
   const recordLabel=activeNo===x.no?'⏹ 녹음 종료':pass?.passed?'🎙 녹음 완료':exhausted?'📚 복습 대기':attemptCount?`🎙 다시 녹음`:'🎙 녹음';
   return `<li><span class="num">${String(x.no).padStart(3,'0')}</span><span class="item-main"><span class="item-text">${text}</span><span class="item-tools"><button class="speak-btn" data-speak="${x.no}" aria-label="영어 문장 듣기">🔊 듣기</button><button class="record-btn" data-record="${x.no}" ${exhausted?'disabled':''}>${recordLabel}</button><label><input type="checkbox" data-check="${x.no}" ${checked[x.no]?'checked':''}> 학습 완료</label><button class="review-btn ${review[x.no]?'saved':''}" data-review="${x.no}">${review[x.no]?'★ 복습 목록에 있음':'☆ 복습 추가'}</button></span><div class="record-result ${rec||initial?'show':''}" id="record-${x.no}">${rec?.html||initial}${rec?.audioUrl?`<audio controls class="record-audio" src="${rec.audioUrl}"></audio>`:''}</div></span></li>`;
  }).join('');
@@ -904,13 +942,13 @@ function render(){
  $('studyActionsPanel').style.display='block';
  if(reviewLocked){reviewMode=reviewModeNow;renderReviewGate(reviewItems,reviewModeNow);}
  $('markDone').disabled=done||!allSentencesDone||!allSpeakingPassed;
- $('markDone').textContent=done?'✓ 오늘 학습 완료했어요':!allSentencesDone?'문장 학습을 모두 완료해 주세요':!allSpeakingPassed?'모든 문장의 녹음 통과가 필요해요':'✓ 오늘 학습 완료';
+ $('markDone').textContent=done?'✓ 오늘 학습 완료했어요':!allSentencesDone?'문장 학습을 모두 완료해 주세요':!allSpeakingPassed?'모든 문장의 말하기 도전을 완료해 주세요':'✓ 오늘 학습 완료';
  $('undoDone').disabled=false;
  $('bonusGameWrap').style.display='block';
  $('bonusGameBtn').disabled=!done;
  $('bonusGameBtn').textContent=done?'🎁 보너스 미니게임 1분 도전하기':'🔒 오늘 학습 완료 후 보너스 게임 열기';
  $('bonusGameHint').textContent=done?'오늘 학습을 완료했어요! 1분 보너스 게임을 할 수 있어요.':'오늘의 30문장 학습을 완료하면 1분 보너스 게임이 열려요.';
- $('studyStatus').textContent=reviewModeNow==='scheduled'?`오늘 복습할 문장 ${due.length}개가 있어요. DAY 학습도 자유롭게 선택할 수 있어요.`:reviewModeNow==='daily'?`오늘 추가한 복습 문장 ${dailyPending.length}개를 순서대로 통과하면 오늘 학습을 완료할 수 있어요.`:done?'오늘 학습 완료 기록이 저장되어 있어요. 달력에서 확인할 수 있습니다.':allSentencesDone&&!allSpeakingPassed?`문장 학습은 체크했어요. 녹음 통과 ${data.items.filter(x=>speaking[speakingKey(x.no)]?.passed).length}/${data.items.length}개가 필요해요.`:allSentencesDone?'모든 문장을 학습하고 녹음도 통과했어요! 이제 오늘 학습 완료를 누를 수 있어요.':`문장별 학습 완료를 먼저 체크해 주세요. (${todayChecked}/${data.items.length})`;
+ $('studyStatus').textContent=reviewModeNow==='scheduled'?`오늘 복습할 문장 ${due.length}개가 있어요. DAY 학습도 자유롭게 선택할 수 있어요.`:reviewModeNow==='daily'?`오늘 추가한 복습 문장 ${dailyPending.length}개를 순서대로 통과하면 오늘 학습을 완료할 수 있어요.`:done?'오늘 학습 완료 기록이 저장되어 있어요. 달력에서 확인할 수 있습니다.':allSentencesDone&&!allSpeakingPassed?`문장 학습은 체크했어요. 말하기 완료 ${data.items.filter(x=>wholeStudyComplete(x.no,speaking)).length}/${data.items.length}개가 필요해요.`:allSentencesDone?'모든 문장의 말하기 도전을 마쳤어요! 이제 오늘 학습 완료를 누를 수 있어요.':`문장별 학습 완료를 먼저 체크해 주세요. (${todayChecked}/${data.items.length})`;
  renderCalendar();
  
  renderRewards();
@@ -920,9 +958,10 @@ function renderReviewGate(items,mode='scheduled'){
  if(!reviewCurrentNo||!items.some(x=>x.no===reviewCurrentNo))reviewCurrentNo=items[0].no;
  const index=items.findIndex(x=>x.no===reviewCurrentNo),item=items[index]||items[0];
  reviewCurrentNo=item.no;
- const showingAnswer=reviewFallbackNo===item.no&&reviewFallbackMode===mode;
- $('reviewGateCount').textContent=`남은 복습 ${items.length}개`;
- $('reviewGateHint').textContent=mode==='daily'?'오늘 복습 추가한 순서대로 한글을 보고 영어로 말해 보세요. 각 문장을 두 번 녹음하면 오늘 학습을 완료할 수 있어요.':'한글을 보고 영어로 말해 보세요. 두 번 녹음하고, 틀린 문장은 다시 복습해요.';
+ const showingAnswer=Number(todayDailyReview().trials[item.no]||0)>=WHOLE_REVIEW_ATTEMPT_LIMIT;
+ if(showingAnswer){reviewFallbackNo=item.no;reviewFallbackMode=mode;}else{reviewFallbackNo=null;reviewFallbackMode=null;}
+ $('reviewGateCount').textContent=`남은 추가 복습 ${items.length}개 · 하루 최대 10개`;
+ $('reviewGateHint').textContent=mode==='daily'?'오늘 복습 추가한 순서대로 한글을 보고 영어로 말해 보세요. 모두 통과해야 오늘 학습이 완료돼요.':'한글을 보고 영어로 말해 보세요. 50% 이상이면 추가 복습에서 제외됩니다. 두 번 실패하면 내일 다시 복습해요.';
  $('reviewGateProgressBar').style.width=(reviewPassedInSession/Math.max(reviewSessionTotal,reviewPassedInSession+items.length)*100)+'%';
  $('reviewGateKorean').textContent=item.ko;
  $('reviewGateNumber').textContent=`문장 ${item.no}번 · ${index+1} / ${items.length}`;
@@ -938,63 +977,39 @@ function renderReviewGate(items,mode='scheduled'){
 }
 
 function normalizeSpokenSentence(value){return String(value||'').toLowerCase().replace(/[’‘]/g,"'").replace(/[^a-z0-9']/g,' ').replace(/\s+/g,' ').trim();}
-function handleReviewSuccess(item,mode,percent){
+function handleReviewFailure(item,mode,message,percent=null){
  reviewListening=false;reviewRecognition=null;
- reviewMatched[item.no]=true;
- reviewAttemptCounts[item.no]=(reviewAttemptCounts[item.no]||0)+1;
- if(reviewAttemptCounts[item.no]>=2){completeReviewItem(item,mode,false,percent);return;}
- renderReviewGate(mode==='daily'?todayDailyReviewItems():dueReviewItems(),mode);
- $('reviewFeedback').textContent='✨ 정답이에요! (1/2회) 한 번 더 녹음해 주세요.';
-}
-function handleReviewFailure(item,mode,message){
- reviewListening=false;reviewRecognition=null;
- reviewAttemptCounts[item.no]=(reviewAttemptCounts[item.no]||0)+1;
- const attempts=reviewAttemptCounts[item.no];
- if(mode==='scheduled'){
-  const schedule=reviewSchedule(),entry=schedule[item.no]||{stage:0,dueDate:iso(today),addedAt:iso(today),attempts:0};
-  entry.attempts=(entry.attempts||0)+1;
-  if(!entry.dueDate||entry.dueDate>iso(today))entry.dueDate=iso(today);
-  schedule[item.no]=entry;writeMap(REVIEW_SCHEDULE_KEY,schedule);
+ const state=todayDailyReview();
+ if(Number.isFinite(percent)&&percent<50){
+  state.trials[item.no]=Math.min(WHOLE_REVIEW_ATTEMPT_LIMIT,Number(state.trials[item.no]||0)+1);saveTodayDailyReview(state);
  }
- if(attempts>=2){
-  if(reviewMatched[item.no]){completeReviewItem(item,mode,false,50);return;}
-  reviewFallbackNo=item.no;reviewFallbackMode=mode;
-  const remaining=mode==='daily'?todayDailyReviewItems():dueReviewItems();
-  renderReviewGate(remaining,mode);
-  $('reviewFeedback').textContent='두 번 말했어요. 정답을 확인하고 넘어가세요. 이 문장은 복습 목록에 남아요.';
+ const attempts=Number(state.trials[item.no]||0);
+ if(attempts>=WHOLE_REVIEW_ATTEMPT_LIMIT){reviewFallbackNo=item.no;reviewFallbackMode=mode;}
+ renderReviewGate(dueReviewItems(),mode);
+ $('reviewFeedback').textContent=attempts>=WHOLE_REVIEW_ATTEMPT_LIMIT?'두 번 도전했어요. 정답을 확인한 뒤 다음 문장으로 넘어가면 내일 다시 복습해요.':message+(Number.isFinite(percent)?' ('+attempts+'/2회) 한 번 더 해 볼까요?':' · 실패 횟수에 포함하지 않았어요.');
+}
+function completeReviewItem(item,mode,usedAnswer=false,matchPercent=null,transcript=''){
+ if(!dueReviewItems().some(x=>x.no===item.no))return;
+ const state=todayDailyReview();
+ if(usedAnswer){
+  if(Number(state.trials[item.no]||0)<WHOLE_REVIEW_ATTEMPT_LIMIT)return;
+  const schedule=reviewSchedule(),entry=schedule[item.no]||{};
+  schedule[item.no]={...entry,removed:false,dueDate:addDaysISO(iso(today),1),updatedAt:new Date().toISOString()};
+  writeMap(REVIEW_SCHEDULE_KEY,schedule);
  }else{
-  const remaining=mode==='daily'?todayDailyReviewItems():dueReviewItems();
-  renderReviewGate(remaining,mode);
-  $('reviewFeedback').textContent=`${message} (${attempts}/2회) 한 번 더 해 볼까요?`;
- }
-}
-function completeReviewItem(item,mode,usedAnswer=false,matchPercent=100){
- reviewListening=false;reviewRecognition=null;
- reviewAttemptCounts[item.no]=0;delete reviewMatched[item.no];reviewFallbackNo=null;reviewFallbackMode=null;
- // 오늘 학습 문장을 복습에서 마무리하면 말하기 통과 조건도 함께 충족합니다.
- if(DATA[currentDay()-1]?.items.some(x=>x.no===item.no)){
+  if(!Number.isFinite(matchPercent)||matchPercent<50)return;
+  state.passed=reviewNumbers([...state.passed,item.no]);
   const passed=speakingPasses(),k=speakingKey(item.no);
-  passed[k]={passed:true,percent:matchPercent,transcript:usedAnswer?'복습 정답 확인':'복습 말하기 통과',at:new Date().toISOString()};
+  passed[k]={passed:true,matched:true,percent:matchPercent,transcript:transcript||'복습 말하기 통과',at:new Date().toISOString(),failStreak:0,deferred:false};
   writeMap(SPEAKING_PASS_KEY,passed);
   const attempts=speakingAttempts();delete attempts[k];writeMap(SPEAKING_ATTEMPT_KEY,attempts);
+  removeWholeFocusedReview(item.no);
  }
- if(mode==='daily'){
-  const state=todayDailyReview();state.passed=state.passed||[];if(!state.passed.includes(item.no))state.passed.push(item.no);saveTodayDailyReview(state);
-  reviewPassedInSession++;reviewCurrentNo=null;
-  $('reviewFeedback').textContent=usedAnswer?'영어 정답을 확인했어요. 다음 복습으로 넘어갈게요.':'✨ 정답이에요! 오늘 추가한 복습을 통과했어요.';
- }else{
-  const marked=readMap('ilbbang5review600Review'),schedule=reviewSchedule(),entry=schedule[item.no]||{stage:0,dueDate:iso(today),addedAt:iso(today),attempts:0};
-  entry.attempts=(entry.attempts||0)+1;
-  if(usedAnswer){entry.dueDate=addDaysISO(iso(today),1);schedule[item.no]=entry;writeMap(REVIEW_SCHEDULE_KEY,schedule);reviewPassedInSession++;reviewCurrentNo=null;$('reviewFeedback').textContent='정답을 확인했어요. 내일 다시 복습해요.';}
-  else {
-  const nextStage=Number(entry.stage||0)+1;
-  if(nextStage>=REVIEW_INTERVALS.length){delete marked[item.no];delete schedule[item.no];writeMap('ilbbang5review600Review',marked);writeMap(REVIEW_SCHEDULE_KEY,schedule);reviewPassedInSession++;reviewCurrentNo=null;$('reviewFeedback').textContent=usedAnswer?'영어 정답을 확인하고 복습을 마쳤어요.':'🎉 완벽해요! 30일 복습까지 통과했어요. 이 문장은 복습을 졸업했어요.';}
-  else{entry.stage=nextStage;entry.dueDate=addDaysISO(iso(today),REVIEW_INTERVALS[nextStage]);schedule[item.no]=entry;writeMap(REVIEW_SCHEDULE_KEY,schedule);reviewPassedInSession++;reviewCurrentNo=null;$('reviewFeedback').textContent=usedAnswer?'영어 정답을 확인했어요. 다음 복습 일정이 저장됐어요.':'✨ 정답이에요! 다음 복습 일정이 저장됐어요.';}
- }
- }
- const remaining=mode==='daily'?todayDailyReviewItems():dueReviewItems();
- reviewSessionTotal=Math.max(reviewSessionTotal,reviewPassedInSession+remaining.length);
- setTimeout(()=>{if(remaining.length){reviewCurrentNo=remaining[0].no;render();}else{reviewCurrentNo=null;render();}},900);
+ state.completed=reviewNumbers([...state.completed,item.no]);saveTodayDailyReview(state);
+ reviewListening=false;reviewRecognition=null;reviewAttemptCounts[item.no]=0;reviewFallbackNo=null;reviewFallbackMode=null;
+ reviewPassedInSession++;reviewCurrentNo=null;
+ $('reviewFeedback').textContent=usedAnswer?'정답을 확인했어요. 내일 다시 복습해요.':'통과했어요! 추가 복습 목록에서 제외했어요.';
+ setTimeout(()=>render(),500);
 }
 function startReviewSpeaking(){
  if(window.IlbbangAndroid&&typeof window.IlbbangAndroid.startRecording==='function'){
@@ -1035,8 +1050,8 @@ function startReviewSpeaking(){
   const spoken=event.results?.[0]?.[0]?.transcript||'';
   const expected=normalizeSpokenSentence(item.en),actual=normalizeSpokenSentence(spoken);
   const percent=speakingMatch(item.en,spoken);
-  if(actual&&percent>=50){handleReviewSuccess(item,mode,percent);}
-  else{handleReviewFailure(item,mode,spoken?`아직 일치율이 부족해요 (${percent}%). 인식된 문장: “${spoken}”`:'잘 들리지 않았어요.');}
+  if(actual&&percent>=50){completeReviewItem(item,mode,false,percent,spoken);}
+  else{handleReviewFailure(item,mode,spoken?`아직 일치율이 부족해요 (${percent}%). 인식된 문장: “${spoken}”`:'잘 들리지 않았어요.',actual?percent:null);}
  };
  recognition.onerror=event=>{
   if(attemptResolved)return;attemptResolved=true;
@@ -1050,14 +1065,10 @@ function startReviewSpeaking(){
  catch(err){if(!attemptResolved){attemptResolved=true;handleReviewFailure(item,mode,'마이크를 시작하지 못했어요.');}}
 }
 $('reviewRevealBtn').onclick=()=>{
- if(reviewFallbackNo===null)return;
- const mode=reviewFallbackMode;
- const due=mode==='daily'?todayDailyReviewItems():dueReviewItems();
- const item=due.find(x=>x.no===reviewFallbackNo);
+ const item=dueReviewItems().find(x=>x.no===reviewFallbackNo);
  if(!item){reviewFallbackNo=null;reviewFallbackMode=null;render();return;}
- completeReviewItem(item,mode,true);
+ completeReviewItem(item,reviewFallbackMode,true,null);
 };
-
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function renderCalendar(){
  const y=calendarDate.getFullYear(),m=calendarDate.getMonth(),first=new Date(y,m,1).getDay(),last=new Date(y,m+1,0).getDate(),r=readRecords();
@@ -1077,7 +1088,7 @@ $('daySelect').onchange=()=>{if(activeNo!==null){$('daySelect').value=String(cur
 $('koreanBtn').onclick=()=>{viewMode='ko';render()};
 $('englishBtn').onclick=()=>{viewMode='en';render()};
 $('bothBtn').onclick=()=>{viewMode='both';render()};
-$('markDone').onclick=()=>{const items=DATA[currentDay()-1].items;const checked=readMap('ilbbang5review600Checked'),speaking=speakingPasses();if(!items.every(x=>!!checked[x.no])){alert('오늘의 문장 학습을 모두 체크한 뒤 완료할 수 있어요.');render();return;}if(!items.every(x=>!!speaking[speakingKey(x.no)]?.passed)){alert('오늘의 모든 문장을 한 번씩 녹음해야 완료할 수 있어요.');render();return;}const d=currentDay();if(dayCompleted(d))return;previewDay=d;let r=readRecords();r[key(iso(today),d)]=true;changeRecords(r);awardToday(true);render()};
+$('markDone').onclick=()=>{const items=DATA[currentDay()-1].items;const checked=readMap('ilbbang5review600Checked'),speaking=speakingPasses();if(!items.every(x=>!!checked[x.no])){alert('오늘의 문장 학습을 모두 체크한 뒤 완료할 수 있어요.');render();return;}if(!items.every(x=>wholeStudyComplete(x.no,speaking))){alert('모든 문장의 말하기 도전을 완료해 주세요. 3회 실패한 문장은 추가 복습으로 넘어갑니다.');render();return;}const d=currentDay();if(dayCompleted(d))return;previewDay=d;let r=readRecords();r[key(iso(today),d)]=true;changeRecords(r);awardToday(true);render()};
 $('undoDone').onclick=editStudyRecords; $('undoDone').textContent='부모 학습 기록 수정';
 $('prevMonth').onclick=()=>{calendarDate=new Date(calendarDate.getFullYear(),calendarDate.getMonth()-1,1);renderCalendar()};
 $('nextMonth').onclick=()=>{calendarDate=new Date(calendarDate.getFullYear(),calendarDate.getMonth()+1,1);renderCalendar()};
@@ -1188,11 +1199,10 @@ $('sentenceList').addEventListener('click',e=>{
  const speakBtn=e.target.closest('[data-speak]');
  if(speakBtn){const no=Number(speakBtn.getAttribute('data-speak'));const item=DATA.flatMap(d=>d.items).find(x=>x.no===no);if(item)speakEnglish(item.en);return;}
  const btn=e.target.closest('[data-review]');if(!btn)return;
- const no=Number(btn.getAttribute('data-review'));let m=readMap('ilbbang5review600Review'),schedule=reviewSchedule(),daily=dailyReviewData(),todayState=daily[iso(today)]||{added:[],passed:[]};
- if(m[no]){delete m[no];delete schedule[no];todayState.added=(todayState.added||[]).filter(x=>Number(x)!==no);todayState.passed=(todayState.passed||[]).filter(x=>Number(x)!==no);}
- else{m[no]=true;if(!schedule[no])schedule[no]={stage:0,dueDate:addDaysISO(iso(today),1),addedAt:iso(today),addedAtTime:new Date().toISOString(),attempts:0};todayState.added=todayState.added||[];if(!todayState.added.includes(no))todayState.added.push(no);}
- daily[iso(today)]={added:[...new Set((todayState.added||[]).map(Number))],passed:[...new Set((todayState.passed||[]).map(Number))]};writeMap(DAILY_REVIEW_KEY,daily);
- writeMap('ilbbang5review600Review',m);writeMap(REVIEW_SCHEDULE_KEY,schedule);render();
+ const no=Number(btn.getAttribute('data-review'));
+ if(readMap('ilbbang5review600Review')[no])removeWholeFocusedReview(no,'manual');
+ else autoAddFailedSpeakingToReview(no);
+ render();
 });
 window.ilbbangRenderAfterCloudSync = render;
 // 문장 목록은 녹음 파일 복원과 관계없이 앱 진입 즉시 표시합니다.
@@ -1619,11 +1629,36 @@ function mergeSnapshots(cloudData, localData) {
   for (const key of mapKeys) {
     if (cloudData?.[key] !== undefined || localData?.[key] !== undefined) merged[key] = mergeMapStrings(cloudData?.[key], localData?.[key]);
   }
+  const cloudSchedule=parseObject(cloudData?.[REVIEW_SCHEDULE_KEY]),localSchedule=parseObject(localData?.[REVIEW_SCHEDULE_KEY]);
+  const schedules=parseObject(merged[REVIEW_SCHEDULE_KEY]),marks=parseObject(merged['ilbbang5review600Review']);
+  for(const no of new Set([...Object.keys(cloudSchedule),...Object.keys(localSchedule)])){
+   const a=cloudSchedule[no],b=localSchedule[no];
+   const winner=!a?b:!b?a:reviewEntryTime(a)>reviewEntryTime(b)?a:reviewEntryTime(b)>reviewEntryTime(a)?b:(a.removed?a:b);
+   if(winner){schedules[no]=winner;if(winner.removed)delete marks[no];}
+  }
+  if(merged[REVIEW_SCHEDULE_KEY]!==undefined)merged[REVIEW_SCHEDULE_KEY]=JSON.stringify(schedules);
+  if(merged['ilbbang5review600Review']!==undefined)merged['ilbbang5review600Review']=JSON.stringify(marks);
+  const cloudScores=parseObject(cloudData?.[SPEAKING_PASS_KEY]),localScores=parseObject(localData?.[SPEAKING_PASS_KEY]);
+  if(merged[SPEAKING_PASS_KEY]!==undefined){
+   const scores={...cloudScores,...localScores},attempts=parseObject(merged[SPEAKING_ATTEMPT_KEY]);
+   for(const k of Object.keys(scores)){
+    const a=cloudScores[k],b=localScores[k];
+    if(a&&b){const latest=String(a.at||'')>String(b.at||'')?a:b;scores[k]={...latest,passed:!!(a.passed||b.passed)};}
+    if(scores[k]?.matched===true)delete attempts[k];
+    else if(scores[k]?.matched===false)attempts[k]=Number(scores[k].failStreak||0);
+   }
+   merged[SPEAKING_PASS_KEY]=JSON.stringify(scores);
+   if(merged[SPEAKING_ATTEMPT_KEY]!==undefined)merged[SPEAKING_ATTEMPT_KEY]=JSON.stringify(attempts);
+  }
   if (cloudData?.[DAILY_REVIEW_KEY] !== undefined || localData?.[DAILY_REVIEW_KEY] !== undefined) {
     const cloudDaily=parseObject(cloudData?.[DAILY_REVIEW_KEY]),localDaily=parseObject(localData?.[DAILY_REVIEW_KEY]),combined={...cloudDaily};
     for (const date of new Set([...Object.keys(cloudDaily),...Object.keys(localDaily)])) {
       const a=cloudDaily[date]||{},b=localDaily[date]||{};
-      combined[date]={added:[...new Set([...(a.added||[]),...(b.added||[])].map(Number))],passed:[...new Set([...(a.passed||[]),...(b.passed||[])].map(Number))]};
+      const x=normalizeWholeDaily(a),y=normalizeWholeDaily(b),trials={...x.trials};
+      for(const [no,n] of Object.entries(y.trials))trials[no]=Math.max(Number(trials[no]||0),Number(n)||0);
+      const completed=reviewNumbers([...x.completed,...y.completed]);
+      const remaining=reviewNumbers([...x.selected,...y.selected]).filter(no=>!completed.includes(no)).slice(0,Math.max(0,WHOLE_REVIEW_LIMIT-completed.length));
+      combined[date]=normalizeWholeDaily({...x,...y,added:reviewNumbers([...x.added,...y.added]),passed:reviewNumbers([...x.passed,...y.passed]),selected:reviewNumbers([...completed,...remaining]),completed,trials});
     }
     merged[DAILY_REVIEW_KEY]=JSON.stringify(combined);
   }
@@ -1648,10 +1683,7 @@ function mergeSnapshots(cloudData, localData) {
     for(const date of Object.keys(daily)){
       if(date<resetDay){delete daily[date];continue;}
       const state=daily[date]||{};
-      daily[date]={
-        added:[...new Set((state.added||[]).map(Number).filter(no=>!!marked[no]))],
-        passed:[...new Set((state.passed||[]).map(Number).filter(no=>!!marked[no]))]
-      };
+      daily[date]=normalizeWholeDaily(state);
     }
     merged[DAILY_REVIEW_KEY]=JSON.stringify(daily);
   }
@@ -2073,32 +2105,121 @@ async function loadAndMergeCloud(user) {
   }
 }
 async function switchProfile(nextId) {
-  if (!syncReady || nextId === activeProfileId) return;
-  switchingProfile = true;
+  if (!syncReady || !currentUid ||
+      switchingProfile || nextId === activeProfileId) {
+    $login('profileSelect').value = activeProfileId;
+    return;
+  }
+
+  if (!profiles.some(p=>p.id===nextId)) {
+    $login('profileSelect').value = activeProfileId;
+    return;
+  }
+
+  if (activeNo!==null || reviewListening) {
+    $login('profileSelect').value = activeProfileId;
+    message('녹음을 마친 뒤 프로필을 변경해 주세요.');
+    return;
+  }
+
+  const uid=currentUid;
+  const previousId=activeProfileId;
+  const selector=$login('profileSelect');
+
+  switchingProfile=true;
+  selector.disabled=true;
+
+  clearTimeout(saveTimer);
+  saveTimer=null;
+
   try {
-    profileData[activeProfileId] = readLocalSnapshot();
-    const ref = doc(db, 'ilbbang5reviewUsers', currentUid);
-    await runTransaction(db, async transaction => {
-      const snap = await transaction.get(ref);
-      const cloud = snap.exists() ? snap.data() : {};
-      const allData = {...(cloud.profileData || {}), [activeProfileId]: readLocalSnapshot()};
-      transaction.set(ref, {profiles, activeProfileId:nextId, profileData:allData, updatedAt:serverTimestamp()});
-      profileData = allData;
+    const ref=doc(db,'ilbbang5reviewUsers',uid);
+
+    const result=await runTransaction(db,async transaction=>{
+      const snap=await transaction.get(ref);
+      const cloud=snap.exists()?snap.data():{};
+
+      if(currentUid!==uid ||
+         activeProfileId!==previousId ||
+         !syncReady){
+        throw new Error('Profile changed during save');
+      }
+
+      const latestProfiles=
+        Array.isArray(cloud.profiles)&&cloud.profiles.length
+        ?cloud.profiles:profiles;
+
+      if(!latestProfiles.some(p=>p.id===nextId) ||
+         !latestProfiles.some(p=>p.id===previousId)){
+        throw new Error('Profile no longer exists');
+      }
+
+      const allData={
+        ...(cloud.profileData||{})
+      };
+
+      allData[previousId]=mergeSnapshots(
+        allData[previousId],
+        readLocalSnapshot()
+      );
+
+      transaction.set(ref,{
+        profiles:latestProfiles,
+        activeProfileId:nextId,
+        profileData:allData,
+        updatedAt:serverTimestamp()
+      });
+
+      return {
+        profiles:latestProfiles,
+        allData
+      };
     });
-    activeProfileId = nextId;
-    localStorage.setItem(ACTIVE_PROFILE_KEY, activeProfileId);
-    const selected = profileData[nextId] || {};
+
+    if(currentUid!==uid ||
+       activeProfileId!==previousId ||
+       !syncReady){
+      throw new Error('Profile context changed');
+    }
+
+    profiles=result.profiles;
+    profileData=result.allData;
+
+    activeProfileId=nextId;
+    localStorage.setItem(ACTIVE_PROFILE_KEY,nextId);
+
+    const selected=profileData[nextId]||{};
+    lastCloudData=selected;
+
+    previewDay=null;
+    reviewCurrentNo=null;
+    reviewFallbackNo=null;
+    reviewFallbackMode=null;
+    reviewPassedInSession=0;
+    reviewSessionTotal=0;
+
+    for(const k of Object.keys(reviewAttemptCounts)){
+      delete reviewAttemptCounts[k];
+    }
+
+    for(const k of Object.keys(reviewMatched)){
+      delete reviewMatched[k];
+    }
+
     applySnapshot(selected);
-    lastCloudData = selected;
     updateProfileControls();
     window.ilbbangRefreshMinseoFootball?.();
-    watchSharedProfiles();
-    status(`☁️ ${profiles.find(p=>p.id===nextId)?.name || '프로필'} 프로필로 전환했어요.`);
-  } catch (error) {
-    message('프로필 전환 실패: ' + error.message);
-    $login('profileSelect').value = activeProfileId;
-  } finally { switchingProfile = false; }
+
+    status(`☁️ ${profiles.find(p=>p.id===nextId)?.name||'프로필'} 프로필로 전환했어요.`);
+  } catch(error) {
+    message('프로필 전환 실패: '+error.message);
+    selector.value=activeProfileId;
+  } finally {
+    switchingProfile=false;
+    selector.disabled=false;
+  }
 }
+
 $login('profileSelect').onchange = e => switchProfile(e.target.value);
 $login('addProfile').onclick = async () => {
   if (profiles.length >= PROFILE_LIMIT) return;
